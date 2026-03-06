@@ -1,0 +1,43 @@
+{
+  "name": "price-scout",
+  "version": "1.0.0",
+  "description": "",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev:server": "nodemon server/index.js",
+    "dev:electron": "wait-on http://localhost:5179 && electron electron/main.js",
+    "dev": "concurrently -k \"npm run dev:server\" \"npm run dev:electron\"",
+    "start": "electron electron/main.js",
+    "dist": "electron-builder"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "cors": "^2.8.5",
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0",
+    "electron-builder": "^26.7.0",
+    "nodemon": "^3.1.0",
+    "wait-on": "^7.2.0"
+  },
+  "build": {
+    "appId": "com.pricescout.app",
+    "productName": "PriceScout",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "win": {
+      "target": "nsis"
+    }
+  }
+}

@@ -1,0 +1,288 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Price Scout</title>
+
+    <style>
+      body { font-family: system-ui, Arial; margin: 16px; }
+      .row { display: flex; gap: 8px; margin-bottom: 12px; }
+      input { flex: 1; padding: 10px; font-size: 14px; }
+      button { padding: 10px 14px; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { border-bottom: 1px solid #ddd; padding: 8px; text-align: left; }
+      .muted { color: #666; font-size: 12px; margin-top: 8px; }
+      .error { color: #b00020; }
+      .store-summary { cursor: pointer; }
+      .store-summary:hover { background: #f3f3f3; }
+      .details-row td { padding: 0; border-bottom: 1px solid #ddd; }
+      .details-wrap { padding: 10px; }
+      .details-wrap table { width: 100%; border-collapse: collapse; }
+      .details-wrap th, .details-wrap td { border-bottom: 1px solid #eee; padding: 6px; }
+      .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #eee; }
+    </style>
+  </head>
+
+  <body>
+    <h2>Price Scout</h2>
+
+    <!-- search UI -->
+    <div class="row">
+      <!-- read this input value in JS when the user searches -->
+      <input id="q" placeholder="Search a product (e.g., milk, cheddar)" />
+      <!-- clicking this triggers runSearch() -->
+      <button id="go">Search</button>
+    </div>
+
+    <!-- status (small informational text like "Searching..." or "Results for...") -->
+    <div id="status" class="muted"></div>
+    <!-- error messages (like API 500, missing query, etc.) -->
+    <div id="err" class="error"></div>
+
+    <!-- Results table: render "one row per store" (summary rows), each with a hidden details row underneath. The details row expands to show all products from that store. -->
+    <table>
+      <thead>
+        <tr>
+          <th>Store</th>
+          <th>Product</th>
+          <th>Size</th>
+          <th>Price</th>
+          <th>Unit</th>
+          <th>Last checked</th>
+        </tr>
+      </thead>
+      <!-- inject rows into this tbody -->
+      <tbody id="rows"></tbody>
+    </table>
+
+    <script>
+      /**
+       * API endpoint for local server.
+       * In production(packaged app) Electron starts the server automatically on this port,
+       * so the UI can always call localhost.
+       */
+      const API = "http://localhost:5179/api/search";
+
+      /**
+       * Grab DOM elements once so they can be reused. This is more efficient.
+       */
+      const q = document.getElementById("q");           //search input;
+      const go = document.getElementById("go");         //search button;
+      const rows = document.getElementById("rows");     //table body where results are rendered;
+      const status = document.getElementById("status"); //status line;
+      const err = document.getElementById("err");       //error text;
+
+      /**
+       * Convert a numeric price to a GBP string (like 1.5 -> "£1.50").
+       * If the value isn't a number, return "" so the UI stays clean.
+       */
+      function money(n) {
+        if (typeof n !== "number") return "";
+        return "£" + n.toFixed(2);
+      }
+
+      /**
+       * Clear previous search results and error text.
+       * Called at the start of each search so results don't stack.
+       */
+      function clear() {
+        rows.innerHTML = "";
+        err.textContent = "";
+      }
+
+      /**
+       * Decide what the "best deal" means here:
+       * - prefer unitPrice (like £/100g or £/l) because that compares different sizes fairly;
+       * - if unitPrice is missing, fall back to the retail price;
+       * - if neither exists, treat it as worst possible;
+       * Lower score = better deal.
+       */
+      function scoreForBestDeal(item) {
+        if (typeof item.unitPrice === "number") return item.unitPrice;
+        if (typeof item.price === "number") return item.price;
+        return Infinity;
+      }
+
+      /**
+       * Format the unit price column like "£0.45 per 100g"
+       * Expected:
+       * - item.unitPrice: number;
+       * - item.unitLabel: string like "per 100g";
+       */
+      function formatUnit(item) {
+        if (typeof item?.unitPrice !== "number") return "";
+        const label = item.unitLabel ? " " + item.unitLabel : "";
+        return money(item.unitPrice) + label;
+      }
+
+      /**
+       * Render "one store at a time" blocks into the table:
+       * For each store:
+       * - summary row: shows ONLY the best per-unit product for that store;
+       * - details row: hidden expanded area that shows ALL results for that store;
+       */
+      function renderStoreBlocks(allResults) {
+        rows.innerHTML = "";
+        //group results by store name;
+        const byStore = new Map();
+        for (const r of allResults) {
+          const key = r.store || "Unknown store";
+          if (!byStore.has(key)) byStore.set(key, []);
+          byStore.get(key).push(r);
+        }
+        //render each store as summary and details row;
+        for (const [storeName, items] of byStore.entries()) {
+          //sort items so the best unit deal is first (index 0);
+          items.sort((a, b) => scoreForBestDeal(a) - scoreForBestDeal(b));
+          const best = items[0];
+          /**
+           * DOM id was built for the details row to toggle it open/closed.
+           * storeName may contain spaces/punctuation, so sanitize it into safeId.
+           */
+          const safeId = storeName.replace(/[^a-z0-9]/gi, "").toLowerCase();
+          const detailsId = `details-${safeId}`;
+          // -----------------------------SUMMARY ROW (clickable)-----------------------------
+          const trSummary = document.createElement("tr");
+          trSummary.classList.add("store-summary");
+          trSummary.setAttribute("data-target", detailsId);
+          //show the store's "best deal per unit" as a quick comparison;
+          trSummary.innerHTML = `
+            <td><strong>${storeName}</strong> <span class="badge">Best per unit</span></td>
+            <td>${best?.productName || ""}</td>
+            <td>${best?.size || ""}</td>
+            <td>${money(best?.price)}</td>
+            <td>${formatUnit(best)}</td>
+            <td>${best?.lastChecked ? new Date(best.lastChecked).toLocaleString() : ""}</td>
+          `;
+          // -----------------------------DETAILS ROW (hidden by default)-----------------------------
+          const trDetails = document.createElement("tr");
+          trDetails.classList.add("details-row");
+          trDetails.id = detailsId;
+          /**
+           * Use a wrapper div (.details-wrap) that starts off hidden.
+           * Clicking the summary row toggles it to display:block.
+           * Inside render a nested table listing ALL store results.
+           * The first item (best) gets a trophy marker.
+           */
+          trDetails.innerHTML = `
+            <td colspan="6">
+              <div class="details-wrap" style="display:none">
+                <div class="muted" style="margin-bottom:8px">
+                  Showing ${items.length} results for this store (sorted by best unit deal)
+                </div>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Size</th>
+                      <th>Price</th>
+                      <th>Unit</th>
+                      <th>Link</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${items.map((r, i) => `
+                      <tr>
+                        <td>${i === 0 ? "🏆 " : ""}${r.productName || ""}</td>
+                        <td>${r.size || ""}</td>
+                        <td>${money(r.price)}</td>
+                        <td>${formatUnit(r)}</td>
+                        <td>${r.url ? `<a href="${r.url}" class="ext-link">Open</a>` : ""}</td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </td>
+          `;
+          //append summary and details to the table body;
+          rows.appendChild(trSummary);
+          rows.appendChild(trDetails);
+        }
+        /**
+         * Add click listeners to all summary rows to toggle their details section.
+         * This runs AFTER rows are injected into the DOM.
+         */
+        document.querySelectorAll(".store-summary").forEach((tr) => {
+          tr.addEventListener("click", () => {
+            //the id of the details row that needs to expand/collapse;
+            const id = tr.getAttribute("data-target");
+            //find the row and its wrapper div;
+            const detailsRow = document.getElementById(id);
+            const wrap = detailsRow?.querySelector(".details-wrap");
+            if (!wrap) return;
+            //toggle display;
+            wrap.style.display = (wrap.style.display === "none") ? "block" : "none";
+          });
+        });
+      }
+
+      /**
+       * Main search function:
+       * - read query from input;
+       * - call backend API /api/search?q=...
+       * - receive JSON;
+       * - render store summaries and expandable details blocks;
+       */
+      async function runSearch() {
+        const query = q.value.trim();
+        //clear previous results/errors;
+        clear();
+        //basic validation so it doesn't hit the server with an empty query;
+        if (!query) {
+          err.textContent = "Type something to search (e.g., milk).";
+          return;
+        }
+        //UI feedback while waiting for the network call;
+        status.textContent = "Searching stores…";
+        try {
+          //fetch results from the local server;
+          const res = await fetch(API + "?q=" + encodeURIComponent(query));
+          //if the server returned an error code, throw to be caught below;
+          if (!res.ok) throw new Error("API error: " + res.status);
+          //parse the JSON response;
+          const data = await res.json();
+          //show a helpful status line;
+          status.textContent = `Results for "${data.query}" (best deal per store shown; click to expand)`;
+          //render results into the table;
+          renderStoreBlocks(data.results);
+        } catch (e) {
+          //if fetch failed or server returned an error, show it to the user;
+          err.textContent = String(e);
+          status.textContent = "";
+        }
+      }
+
+      /**
+       * Event listeners:
+       * - clicking Search button triggers runSearch();
+       * - pressing Enter in the input triggers runSearch();
+       */
+      go.addEventListener("click", runSearch);
+      q.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") runSearch();
+      });
+
+      /**
+       * IMPORTANT ELECTRON BEHAVIOR:
+       * Tesco (and some other sites) block being opened inside Electron's embedded browser.
+       * Intercept clicks on .ext-link and ask Electron to open the URL externally
+       * in the user's default browser using a safe IPC call.
+       * window.priceScout.openExternal is exposed from preload.js using contextBridge.
+       */
+      document.addEventListener("click", (e) => {
+        const a = e.target.closest("a.ext-link");
+        if (!a) return;
+        //prevent the default navigation inside the Electron window;
+        e.preventDefault();
+        //use Electron preload bridge to open in external browser;
+        if (window.priceScout?.openExternal) {
+          window.priceScout.openExternal(a.href);
+        } else {
+          //fallback (shouldn't happen in Electron, but works if opened in a normal browser);
+          window.open(a.href, "_blank");
+        }
+      });
+    </script>
+  </body>
+</html>
